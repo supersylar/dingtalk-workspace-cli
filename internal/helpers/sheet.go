@@ -334,12 +334,34 @@ func newSheetRangeReadCommand(runner executor.Runner) *cobra.Command {
 
 func newSheetRangeUpdateCommand(runner executor.Runner) *cobra.Command {
 	cmd := newSheetLeaf("update", "更新工作表指定区域内容", func(cmd *cobra.Command, _ []string) error {
-		if err := sheetValidateRequired(cmd, "node", "sheet-id", "range", "values"); err != nil {
+		if err := sheetValidateRequired(cmd, "node", "sheet-id", "range"); err != nil {
 			return err
 		}
+		hasValues := sheetStringFlag(cmd, "values") != ""
+		hasHyperlinks := sheetStringFlag(cmd, "hyperlinks") != ""
+		if !hasValues && !hasHyperlinks {
+			return apperrors.NewValidation("--values 或 --hyperlinks 至少传入一项")
+		}
 		var cells [][]any
-		if err := sheetParseJSONFlag(cmd, "values", &cells); err != nil {
-			return err
+		if hasValues {
+			if err := sheetParseJSONFlag(cmd, "values", &cells); err != nil {
+				return err
+			}
+		}
+		// --hyperlinks overlays cell-level links onto the same grid (matches
+		// wukong update_range: hyperlinks coexist with values, hyperlinks win).
+		// Each item is wukong's {type:path,link,text}, which is exactly open's
+		// cell `hyperlink` field shape.
+		if hasHyperlinks {
+			var hyperlinks [][]any
+			if err := sheetParseJSONFlag(cmd, "hyperlinks", &hyperlinks); err != nil {
+				return err
+			}
+			merged, err := sheetMergeHyperlinks(cells, hyperlinks)
+			if err != nil {
+				return err
+			}
+			cells = merged
 		}
 		for i, row := range cells {
 			for j, cell := range row {
@@ -380,8 +402,57 @@ func newSheetRangeUpdateCommand(runner executor.Runner) *cobra.Command {
 	})
 	addSheetBaseFlags(cmd)
 	cmd.Flags().String("range", "", "目标单元格区域地址 (必填)")
-	cmd.Flags().String("values", "", "单元格内容二维 JSON 数组 (必填)")
+	cmd.Flags().String("values", "", "单元格内容二维 JSON 数组 (--values 或 --hyperlinks 至少一项)")
+	cmd.Flags().String("hyperlinks", "", "超链接二维 JSON 数组，每项 {type:path,link,text}；与 --values 共存时按位叠加")
 	return cmd
+}
+
+// sheetMergeHyperlinks overlays a hyperlinks grid onto a values cell grid so
+// `sheet range update` accepts the separate --hyperlinks flag (wukong shape).
+// Each non-null hyperlink item is wukong's {type:path,link,text}, attached as
+// the cell's `hyperlink` field; a scalar value cell is first wrapped to a text
+// cell so the link has a host cell. Returns a grid sized to the larger of the
+// two inputs.
+func sheetMergeHyperlinks(cells [][]any, hyperlinks [][]any) ([][]any, error) {
+	rows := len(cells)
+	if len(hyperlinks) > rows {
+		rows = len(hyperlinks)
+	}
+	out := make([][]any, rows)
+	for i := 0; i < rows; i++ {
+		var valRow, linkRow []any
+		if i < len(cells) {
+			valRow = cells[i]
+		}
+		if i < len(hyperlinks) {
+			linkRow = hyperlinks[i]
+		}
+		cols := len(valRow)
+		if len(linkRow) > cols {
+			cols = len(linkRow)
+		}
+		row := make([]any, cols)
+		for j := 0; j < cols; j++ {
+			if j < len(valRow) {
+				row[j] = valRow[j]
+			}
+			if j < len(linkRow) && linkRow[j] != nil {
+				cell, ok := row[j].(map[string]any)
+				if !ok {
+					// No (or scalar) value cell here — host the link on a cell.
+					if wrapped, wok := sheetWrapScalarCell(row[j]); wok {
+						cell = wrapped
+					} else {
+						cell = map[string]any{}
+					}
+				}
+				cell["hyperlink"] = linkRow[j]
+				row[j] = cell
+			}
+		}
+		out[i] = row
+	}
+	return out, nil
 }
 
 func newSheetRangeClearCommand(runner executor.Runner) *cobra.Command {
