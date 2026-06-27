@@ -343,9 +343,17 @@ func newSheetRangeUpdateCommand(runner executor.Runner) *cobra.Command {
 				if cell == nil {
 					return apperrors.NewValidation(fmt.Sprintf("%s: 不支持 null，每个单元格必须是 {type:text,...}、{type:richText,...}、{hyperlink:...} 对象，或 {} 表示保留原值", path))
 				}
+				// Auto-wrap a scalar cell (string / number / bool) into a text
+				// cell so the simple form --values '[["姓名","部门"]]' works, the
+				// same shape `append` and wukong's update_range accept. Explicit
+				// object cells fall through to the rich validation below.
+				if wrapped, ok := sheetWrapScalarCell(cell); ok {
+					cells[i][j] = wrapped
+					continue
+				}
 				cellMap, ok := cell.(map[string]any)
 				if !ok {
-					return apperrors.NewValidation(fmt.Sprintf("%s: 必须为 object（如 {\"type\":\"text\",\"text\":\"...\"}）", path))
+					return apperrors.NewValidation(fmt.Sprintf("%s: 必须为 object（如 {\"type\":\"text\",\"text\":\"...\"}）、纯字符串/数字，或 {} 表示保留原值", path))
 				}
 				// {} 空对象 = 跳过该单元格，保留原值不变
 				if len(cellMap) == 0 {
@@ -1576,6 +1584,25 @@ func sheetAddChangedIntParam(cmd *cobra.Command, params map[string]any, key, fla
 		v, _ := cmd.Flags().GetInt(flag)
 		params[key] = v
 	}
+}
+
+// sheetWrapScalarCell converts a bare scalar cell value (string / number /
+// bool) into a {type:text,text:"..."} cell object accepted by set_cell_range.
+// Returns ok=false for non-scalar values (maps, slices) so the caller can apply
+// its richer object validation. This lets `sheet range update` accept the same
+// plain `[["a","b"]]` shape as `sheet append` and the wukong update_range tool.
+func sheetWrapScalarCell(cell any) (map[string]any, bool) {
+	switch v := cell.(type) {
+	case string:
+		return map[string]any{"type": "text", "text": v}, true
+	case float64:
+		return map[string]any{"type": "text", "text": strconv.FormatFloat(v, 'f', -1, 64)}, true
+	case json.Number:
+		return map[string]any{"type": "text", "text": v.String()}, true
+	case bool:
+		return map[string]any{"type": "text", "text": strconv.FormatBool(v)}, true
+	}
+	return nil, false
 }
 
 func sheetParseJSONFlag(cmd *cobra.Command, flag string, out any) error {
