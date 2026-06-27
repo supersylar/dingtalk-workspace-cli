@@ -317,6 +317,10 @@ func newSheetRangeReadCommand(runner executor.Runner) *cobra.Command {
 		// 使"清除后回读不再含该 key"成立（与 wukong 对齐）。dry-run 不投影。
 		if !commandDryRun(cmd) {
 			sheetCleanCellInfos(result.Response)
+			// Project a flat `values` 2D array alongside the rich `cells` so
+			// consumers expecting wukong's get_range shape (values: [["a"]])
+			// work while `cells` (styles/richText) stays available.
+			sheetProjectFlatValues(result.Response)
 		}
 		return writeCommandPayload(cmd, result)
 	})
@@ -341,7 +345,10 @@ func newSheetRangeUpdateCommand(runner executor.Runner) *cobra.Command {
 			for j, cell := range row {
 				path := fmt.Sprintf("--values[%d][%d]", i, j)
 				if cell == nil {
-					return apperrors.NewValidation(fmt.Sprintf("%s: 不支持 null，每个单元格必须是 {type:text,...}、{type:richText,...}、{hyperlink:...} 对象，或 {} 表示保留原值", path))
+					// null clears the cell content (matches wukong's update_range
+					// pass-through). Use {} (keep-original) for "leave unchanged".
+					cells[i][j] = map[string]any{"type": "text", "text": ""}
+					continue
 				}
 				// Auto-wrap a scalar cell (string / number / bool) into a text
 				// cell so the simple form --values '[["姓名","部门"]]' works, the
